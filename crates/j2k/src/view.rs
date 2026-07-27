@@ -16,6 +16,7 @@ use j2k_core::{
     PixelFormat, Rect,
 };
 
+mod deep_scale;
 mod rows;
 mod traits;
 
