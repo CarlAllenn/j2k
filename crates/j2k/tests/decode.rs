@@ -1691,3 +1691,101 @@ fn region_decode_inside_tiles_matches_whole_decode_crop() {
         }
     }
 }
+
+#[test]
+fn deep_scaled_region_decode_matches_enum_path_and_is_self_consistent() {
+    // levels=3 must agree exactly with the Downscale::Eighth path; deeper
+    // levels (beyond the shared enum's DCT-imposed 1/8 cap) must be
+    // self-consistent: any sub-region equals the crop of the full-image
+    // region at the same depth, on a multi-tile codestream.
+    let (width, height) = (640_u32, 512_u32);
+    let pixels: Vec<u8> = (0..height)
+        .flat_map(|y| {
+            (0..width).flat_map(move |x| [(x % 251) as u8, (y % 241) as u8, ((x + y) % 233) as u8])
+        })
+        .collect();
+    let options = EncodeOptions {
+        tile_size: Some((256, 256)),
+        num_decomposition_levels: 5,
+        ..EncodeOptions::default()
+    };
+    let bytes = encode(&pixels, width, height, 3, 8, false, &options).expect("encode");
+    let fmt = PixelFormat::Rgb8;
+    let bpp = fmt.bytes_per_pixel();
+    let full = Rect {
+        x: 0,
+        y: 0,
+        w: width,
+        h: height,
+    };
+    let roi = Rect {
+        x: 96,
+        y: 64,
+        w: 320,
+        h: 288,
+    };
+
+    let decode_pow2 = |roi: Rect, levels: u8| -> (Vec<u8>, Rect) {
+        let scaled = roi.scaled_covering_denominator(1 << levels);
+        let stride = scaled.w as usize * bpp;
+        let mut out = vec![0_u8; stride * scaled.h as usize];
+        let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
+        let outcome = decoder
+            .decode_region_scaled_pow2_into(
+                &mut j2k::J2kScratchPool::new(),
+                &mut out,
+                stride,
+                fmt,
+                roi,
+                levels,
+            )
+            .expect("pow2 region decode");
+        assert_eq!(outcome.decoded, scaled);
+        (out, scaled)
+    };
+
+    // Parity with the enum path at 1/8.
+    let (pow2_eighth, scaled_eighth) = decode_pow2(roi, 3);
+    let mut enum_decoder = J2kDecoder::new(&bytes).expect("enum decoder");
+    let enum_stride = scaled_eighth.w as usize * bpp;
+    let mut enum_out = vec![0_u8; enum_stride * scaled_eighth.h as usize];
+    enum_decoder
+        .decode_region_scaled_into(
+            &mut j2k::J2kScratchPool::new(),
+            &mut enum_out,
+            enum_stride,
+            fmt,
+            roi,
+            Downscale::Eighth,
+        )
+        .expect("enum region decode");
+    assert_eq!(
+        pow2_eighth, enum_out,
+        "levels=3 must match Downscale::Eighth"
+    );
+
+    // Beyond the enum: 1/16 and 1/32, sub-region vs full-image crop.
+    for levels in [4_u8, 5] {
+        let (whole, whole_rect) = decode_pow2(full, levels);
+        let (region, region_rect) = decode_pow2(roi, levels);
+        assert_eq!(
+            region,
+            crop_bytes(&whole, whole_rect.w as usize, bpp, region_rect),
+            "1/{} region disagrees with full-image decode",
+            1u32 << levels,
+        );
+    }
+
+    // Depth beyond the codestream's ladder is refused, not misdecoded.
+    let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
+    let mut out = vec![0_u8; 16 * 16 * bpp];
+    let refused = decoder.decode_region_scaled_pow2_into(
+        &mut j2k::J2kScratchPool::new(),
+        &mut out,
+        16 * bpp,
+        fmt,
+        roi,
+        6,
+    );
+    assert!(matches!(refused, Err(J2kError::Unsupported(_))));
+}

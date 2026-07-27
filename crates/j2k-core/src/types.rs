@@ -100,7 +100,14 @@ impl Rect {
     /// Return the smallest scaled rectangle that covers this source rectangle.
     #[must_use]
     pub fn scaled_covering(&self, scale: Downscale) -> Self {
-        let denom = scale.denominator();
+        self.scaled_covering_denominator(scale.denominator())
+    }
+
+    /// Return the smallest rectangle at 1/`denom` scale that covers this
+    /// source rectangle. A `denom` of 0 is treated as 1 (full resolution).
+    #[must_use]
+    pub fn scaled_covering_denominator(&self, denom: u32) -> Self {
+        let denom = denom.max(1);
         let x_end = self.x.saturating_add(self.w);
         let y_end = self.y.saturating_add(self.h);
         let x0 = self.x / denom;
